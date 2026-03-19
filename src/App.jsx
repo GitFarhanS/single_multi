@@ -14,7 +14,6 @@ import galletCity2 from './assets/galletcity/galletcity2.png'
 import galletCity3 from './assets/galletcity/galletcity3.png'
 import galletCity4 from './assets/galletcity/galletcity4.png'
 import evtBankCrisis from './assets/events/bank_crisis.png'
-import evtEpidemic from './assets/events/epidemic.png'
 import evtHousingBoom from './assets/events/housing_boom.png'
 import evtInflationFears from './assets/events/inflation_fears.png'
 import evtInflation from './assets/events/inflation.png'
@@ -201,12 +200,101 @@ const blockOptionsById = new Map(blockOptions.map((block) => [block.id, block]))
 const getBlockTextureKey = (blockId) => `block-${blockId}`
 const getEventTextureKey = (eventType) => `event-${eventType}`
 
+function summarizePortfolio(placedBlocks) {
+  if (placedBlocks.length === 0) {
+    return 'No investments were placed, so the portfolio stayed in cash.'
+  }
+
+  const countsByAsset = placedBlocks.reduce((acc, block) => {
+    acc[block.assetId] = (acc[block.assetId] ?? 0) + 1
+    return acc
+  }, {})
+
+  return Object.entries(countsByAsset)
+    .sort(([, leftCount], [, rightCount]) => rightCount - leftCount)
+    .map(([assetId, count]) => {
+      const label = blockOptionsById.get(assetId)?.label ?? assetId
+      return `${label} x${count}`
+    })
+    .join(', ')
+}
+
+function buildDiversificationNote(placedBlocks) {
+  const uniqueAssets = new Set(placedBlocks.map((block) => block.assetId)).size
+
+  if (placedBlocks.length === 0) {
+    return 'Holding no assets means you avoid market swings, but you also miss chances to grow.'
+  }
+
+  if (uniqueAssets === 1) {
+    return 'This portfolio was not diversified because all the money was placed in one asset type.'
+  }
+
+  if (uniqueAssets <= 2) {
+    return 'This portfolio had limited diversification, so one bad event could still hurt a large share of the money.'
+  }
+
+  return 'This portfolio was diversified across several asset types, which can help balance winners and losers in the same round.'
+}
+
+function buildRoundExplanations({ eventType, placedBlocks, assetChanges, totalChange }) {
+  if (placedBlocks.length === 0) {
+    return [
+      'No blocks were placed, so the market event changed asset prices but did not affect your portfolio.',
+    ]
+  }
+
+  const exposureByAsset = placedBlocks.reduce((acc, block) => {
+    acc[block.assetId] = (acc[block.assetId] ?? 0) + (block.investment ?? BLOCK_COST)
+    return acc
+  }, {})
+
+  const rankedImpacts = Object.entries(assetChanges)
+    .filter(([, data]) => data.count > 0)
+    .sort(([, left], [, right]) => Math.abs(right.totalDelta) - Math.abs(left.totalDelta))
+
+  const explanations = rankedImpacts.slice(0, 3).map(([assetId, data]) => {
+    const label = blockOptionsById.get(assetId)?.label ?? assetId
+    const direction = data.totalDelta >= 0 ? 'helped' : 'hurt'
+    return `${label} ${direction} because ${newsTemplates[eventType]?.[0]?.toLowerCase() ?? 'the event moved that market'}, moving ${data.percent.toFixed(1)}% across ${data.count} holding${data.count === 1 ? '' : 's'} for $${Math.abs(data.totalDelta).toFixed(0)}.`
+  })
+
+  const concentrationAsset = Object.entries(exposureByAsset).sort(([, left], [, right]) => right - left)[0]
+  if (concentrationAsset) {
+    const [assetId, invested] = concentrationAsset
+    const label = blockOptionsById.get(assetId)?.label ?? assetId
+    explanations.push(
+      `${label} was your biggest position at $${invested.toLocaleString()}, so it had the biggest influence on the round ${totalChange >= 0 ? 'gain' : 'loss'}.`,
+    )
+  }
+
+  return explanations
+}
+
+async function fetchRoundSummary(roundPayload) {
+  const response = await fetch('/api/round-summary', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(roundPayload),
+  })
+
+  if (!response.ok) {
+    throw new Error(`Summary request failed with status ${response.status}`)
+  }
+
+  return response.json()
+}
+
 function App() {
   const gameContainerRef = useRef(null)
   const sceneRef = useRef(null)
   const [selectedPlacedBlock, setSelectedPlacedBlock] = useState(null)
   const [roundResults, setRoundResults] = useState(null)
   const [roundPhase, setRoundPhase] = useState('idle')
+  const [roundSummary, setRoundSummary] = useState(null)
+  const [summaryStatus, setSummaryStatus] = useState('idle')
 
   const handleDragStart = (event, blockId) => {
     event.dataTransfer.setData('text/plain', blockId)
@@ -236,6 +324,8 @@ function App() {
   const handleStartRound = () => {
     if (roundPhase === 'results') {
       setRoundResults(null)
+      setRoundSummary(null)
+      setSummaryStatus('idle')
       setRoundPhase('idle')
       return
     }
@@ -265,6 +355,9 @@ function App() {
         this.onSelectionChange = callbacks.onSelectionChange
         this.onRoundResults = callbacks.onRoundResults
         this.onPhaseChange = callbacks.onPhaseChange
+        this.onSummaryStatusChange = callbacks.onSummaryStatusChange
+        this.onSummaryReady = callbacks.onSummaryReady
+        this.roundNumber = 1
       }
 
       preload() {
@@ -694,6 +787,8 @@ function App() {
         this.canPlaceBlocks = false
         this.onPhaseChange('news')
         this.onRoundResults(null)
+        this.onSummaryReady(null)
+        this.onSummaryStatusChange('idle')
 
         const eventType = eventTypes[Math.floor(Math.random() * eventTypes.length)]
         const news = generateNews(eventType)
@@ -781,16 +876,23 @@ function App() {
         this.finishRound()
       }
 
-      finishRound() {
+      async finishRound() {
         this.clearSelection()
         const eventType = this.currentEventType
         const news = this.currentNews
 
         const results = []
         let totalChange = 0
+        const placedBlocks = Array.from(this.placedBlocks.values()).map((blockRect) => ({
+          assetId: blockRect.assetId,
+          investment: blockRect.investment ?? BLOCK_COST,
+        }))
+        const assetChanges = {}
+        const impactByAsset = {}
 
         blockOptions.forEach((block) => {
           const impactPercent = getImpactPercent(eventType, block.id)
+          impactByAsset[block.id] = impactPercent
           results.push({
             id: block.id,
             label: block.label,
@@ -800,13 +902,22 @@ function App() {
         })
 
         this.placedBlocks.forEach((blockRect) => {
-          const impactPercent = getImpactPercent(eventType, blockRect.assetId)
+          const impactPercent = impactByAsset[blockRect.assetId] ?? 0
           const principal = blockRect.investment ?? BLOCK_COST
           const blockDelta = (principal * impactPercent) / 100
           totalChange += blockDelta
+          assetChanges[blockRect.assetId] ??= {
+            percent: impactPercent,
+            totalDelta: 0,
+            count: 0,
+          }
+          assetChanges[blockRect.assetId].totalDelta += blockDelta
+          assetChanges[blockRect.assetId].count += 1
         })
 
+        const beforePerformance = this.money
         this.money += totalChange
+        const afterPerformance = this.money
         this.updateMoneyHud()
 
         const sign = totalChange >= 0 ? '+' : '-'
@@ -825,6 +936,39 @@ function App() {
 
         this.onRoundResults(results)
         this.onPhaseChange('results')
+        this.onSummaryStatusChange('loading')
+
+        const explanations = buildRoundExplanations({
+          eventType,
+          placedBlocks,
+          assetChanges,
+          totalChange,
+        })
+
+        const roundPayload = {
+          round: this.roundNumber,
+          beforePerformance,
+          afterPerformance,
+          roundDelta: totalChange,
+          portfolioSummary: summarizePortfolio(placedBlocks),
+          eventSummary: news,
+          diversificationNote: buildDiversificationNote(placedBlocks),
+          explanations,
+        }
+
+        try {
+          const summaryResponse = await fetchRoundSummary(roundPayload)
+          this.onSummaryReady(summaryResponse.summary)
+          this.onSummaryStatusChange(summaryResponse.source === 'gemini' ? 'ready' : 'fallback')
+        } catch (error) {
+          console.error('Failed to fetch round summary:', error)
+          this.onSummaryReady(
+            `The event moved some assets up and others down. Your result came from where you concentrated your money, so spreading investments across different asset types can make a beginner portfolio less fragile.`,
+          )
+          this.onSummaryStatusChange('fallback')
+        }
+
+        this.roundNumber += 1
       }
     }
 
@@ -832,6 +976,8 @@ function App() {
       onSelectionChange: setSelectedPlacedBlock,
       onRoundResults: setRoundResults,
       onPhaseChange: setRoundPhase,
+      onSummaryStatusChange: setSummaryStatus,
+      onSummaryReady: setRoundSummary,
     })
     sceneRef.current = gridScene
 
@@ -850,6 +996,8 @@ function App() {
       sceneRef.current = null
       setSelectedPlacedBlock(null)
       setRoundResults(null)
+      setRoundSummary(null)
+      setSummaryStatus('idle')
       setRoundPhase('idle')
       game.destroy(true)
     }
@@ -943,6 +1091,17 @@ function App() {
                   </div>
                 ))}
           </div>
+          {roundPhase === 'results' && (
+            <section className="lesson-card" aria-live="polite">
+              <h3>Lessons Learned</h3>
+              <p>
+                {summaryStatus === 'loading'
+                  ? 'Building a beginner-friendly explanation from this round...'
+                  : roundSummary ??
+                    'This round shows that market events do not affect every asset the same way, which is why diversification matters.'}
+              </p>
+            </section>
+          )}
           <div className="panel-actions">
             {roundPhase !== 'results' && (
               <button type="button" className="round-button" onClick={handleSellAll}>

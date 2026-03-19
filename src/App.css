@@ -218,6 +218,27 @@ h1 {
   margin-top: 0.6rem;
 }
 
+.lesson-card {
+  margin-top: 0.75rem;
+  padding: 0.8rem;
+  border: 1px solid #374151;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(30, 41, 59, 0.98), rgba(15, 23, 42, 0.96));
+}
+
+.lesson-card h3 {
+  margin: 0 0 0.45rem;
+  font-size: 0.92rem;
+  color: #f8fafc;
+}
+
+.lesson-card p {
+  margin: 0;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+
 @media (max-width: 980px) {
   .layout {
     position: static;
