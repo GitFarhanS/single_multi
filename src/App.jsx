@@ -9,6 +9,20 @@ import goldMineAsset from './assets/gold_mine.png'
 import oilDrillAsset from './assets/oil_drill.png'
 import realEstateAsset from './assets/real_estate.png'
 import vaultAsset from './assets/vault.png'
+import galletCity1 from './assets/galletcity/galletcity.png'
+import galletCity2 from './assets/galletcity/galletcity2.png'
+import galletCity3 from './assets/galletcity/galletcity3.png'
+import galletCity4 from './assets/galletcity/galletcity4.png'
+import evtBankCrisis from './assets/events/bank_crisis.png'
+import evtEpidemic from './assets/events/epidemic.png'
+import evtHousingBoom from './assets/events/housing_boom.png'
+import evtInflationFears from './assets/events/inflation_fears.png'
+import evtInflation from './assets/events/inflation.png'
+import evtRatesDown from './assets/events/interest_rates_down.png'
+import evtRatesUp from './assets/events/interest_rates_up.png'
+import evtOil from './assets/events/oil_effect.png'
+import evtAi from './assets/events/Tech_ai_boom.png'
+import evtWar from './assets/events/war.png'
 
 const blockOptions = [
   { id: 'gold', label: 'Gold', image: goldMineAsset },
@@ -22,6 +36,15 @@ const blockOptions = [
 ]
 
 const BLOCK_COST = 2000
+const PLACEMENT_TIME = 30
+const GRID_COLS = 11
+const GRID_ROWS = 14
+const TILE_SIZE = 44
+const GRID_OFFSET_X = 20
+const GRID_OFFSET_Y = 20
+const CANVAS_WIDTH = GRID_OFFSET_X * 2 + GRID_COLS * TILE_SIZE
+const CANVAS_HEIGHT = GRID_OFFSET_Y * 2 + GRID_ROWS * TILE_SIZE
+const galletCityImages = [galletCity1, galletCity2, galletCity3, galletCity4]
 
 const eventTypes = [
   'interest_rate_hike',
@@ -34,6 +57,18 @@ const eventTypes = [
   'bank_crisis',
   'inflation_spike',
 ]
+
+const eventImageMap = {
+  interest_rate_hike: evtRatesUp,
+  interest_rate_cut: evtRatesDown,
+  war: evtWar,
+  ai_breakthrough: evtAi,
+  recession_fears: evtInflationFears,
+  oil_supply_shock: evtOil,
+  housing_boom: evtHousingBoom,
+  bank_crisis: evtBankCrisis,
+  inflation_spike: evtInflation,
+}
 
 const impactRules = {
   interest_rate_hike: {
@@ -164,11 +199,14 @@ function generateNews(eventType) {
 
 const blockOptionsById = new Map(blockOptions.map((block) => [block.id, block]))
 const getBlockTextureKey = (blockId) => `block-${blockId}`
+const getEventTextureKey = (eventType) => `event-${eventType}`
 
 function App() {
   const gameContainerRef = useRef(null)
   const sceneRef = useRef(null)
   const [selectedPlacedBlock, setSelectedPlacedBlock] = useState(null)
+  const [roundResults, setRoundResults] = useState(null)
+  const [roundPhase, setRoundPhase] = useState('idle')
 
   const handleDragStart = (event, blockId) => {
     event.dataTransfer.setData('text/plain', blockId)
@@ -196,6 +234,11 @@ function App() {
   }
 
   const handleStartRound = () => {
+    if (roundPhase === 'results') {
+      setRoundResults(null)
+      setRoundPhase('idle')
+      return
+    }
     sceneRef.current?.startRound()
   }
 
@@ -217,36 +260,40 @@ function App() {
     if (!gameContainerRef.current) return
 
     class GridScene extends Phaser.Scene {
-      constructor(onSelectionChange) {
+      constructor(callbacks) {
         super()
-        this.onSelectionChange = onSelectionChange
+        this.onSelectionChange = callbacks.onSelectionChange
+        this.onRoundResults = callbacks.onRoundResults
+        this.onPhaseChange = callbacks.onPhaseChange
       }
 
       preload() {
         blockOptions.forEach((block) => {
           this.load.image(getBlockTextureKey(block.id), block.image)
         })
+        galletCityImages.forEach((imagePath, index) => {
+          this.load.image(`bg-city-${index}`, imagePath)
+        })
+        eventTypes.forEach((et) => {
+          if (eventImageMap[et]) {
+            this.load.image(getEventTextureKey(et), eventImageMap[et])
+          }
+        })
       }
 
       create() {
         const startingMoney = 10000
-        this.cols = 16
-        this.rows = 12
-        this.tileSize = 40
-        this.offsetX = 20
-        this.offsetY = 20
-        this.slotTiles = new Set([
-          '5,1',
-          '5,3',
-          '5,5',
-          '5,7',
-          '5,9',
-          '11,1',
-          '11,3',
-          '11,5',
-          '11,7',
-          '11,9',
-        ])
+        this.cols = GRID_COLS
+        this.rows = GRID_ROWS
+        this.tileSize = TILE_SIZE
+        this.offsetX = GRID_OFFSET_X
+        this.offsetY = GRID_OFFSET_Y
+        this.pathCol = Math.floor(this.cols / 2)
+        this.slotCols = [this.pathCol - 2, this.pathCol + 2]
+        this.slotRows = [1, 3, 5, 7, 9, 11, 13]
+        this.slotTiles = new Set(
+          this.slotRows.flatMap((y) => this.slotCols.map((x) => `${x},${y}`)),
+        )
         this.placedBlocks = new Map()
         this.money = startingMoney
         this.roundInProgress = false
@@ -255,39 +302,55 @@ function App() {
         this.currentNews = null
         this.newsMover = null
         this.selectedTileKey = null
+        this.placementTimer = null
+        this.timerText = null
+        this.secondsLeft = 0
 
-        const pathTiles = new Set([
-          '8,0',
-          '8,1',
-          '8,2',
-          '8,3',
-          '8,4',
-          '8,5',
-          '8,6',
-          '8,7',
-          '8,8',
-          '8,9',
-          '8,10',
-          '8,11',
-        ])
-        this.pathPoints = Array.from({ length: 12 }, (_, y) => ({ x: 8, y }))
+        const pathTiles = new Set(Array.from({ length: this.rows }, (_, y) => `${this.pathCol},${y}`))
+        this.pathPoints = Array.from({ length: this.rows }, (_, y) => ({ x: this.pathCol, y }))
+        this.backgroundTextureKeys = galletCityImages.map((_, index) => `bg-city-${index}`)
 
         this.cameras.main.setBackgroundColor('#111827')
 
         const graphics = this.add.graphics()
+        graphics.setDepth(1)
+        const unusedTiles = new Set()
 
         for (let y = 0; y < this.rows; y += 1) {
           for (let x = 0; x < this.cols; x += 1) {
             const isPath = pathTiles.has(`${x},${y}`)
             const isSlot = this.slotTiles.has(`${x},${y}`)
-            const fillColor = isPath ? 0x16a34a : 0x1f2937
+            const districtBaseColors = [0x1b2634, 0x223141, 0x1d2b3a]
+            const districtColor = districtBaseColors[(x + y) % districtBaseColors.length]
             const px = this.offsetX + x * this.tileSize
             const py = this.offsetY + y * this.tileSize
 
-            graphics.fillStyle(fillColor, 1)
-            graphics.fillRect(px, py, this.tileSize - 1, this.tileSize - 1)
-            graphics.lineStyle(1, 0x374151, 1)
-            graphics.strokeRect(px, py, this.tileSize, this.tileSize)
+            if (isPath) {
+              graphics.fillStyle(0x0f172a, 1)
+              graphics.fillRect(px, py, this.tileSize, this.tileSize)
+              graphics.lineStyle(1, 0x334155, 1)
+              graphics.strokeRect(px, py, this.tileSize, this.tileSize)
+              if (y % 2 === 0) {
+                graphics.fillStyle(0xeab308, 0.95)
+                graphics.fillRect(
+                  px + Math.floor(this.tileSize / 2) - 2,
+                  py + 8,
+                  4,
+                  this.tileSize - 16,
+                )
+              }
+            } else if (isSlot) {
+              graphics.fillStyle(0x263447, 1)
+              graphics.fillRect(px, py, this.tileSize, this.tileSize)
+              graphics.lineStyle(1, 0x475569, 1)
+              graphics.strokeRect(px, py, this.tileSize, this.tileSize)
+            } else {
+              graphics.fillStyle(districtColor, 1)
+              graphics.fillRect(px, py, this.tileSize, this.tileSize)
+              graphics.lineStyle(1, 0x2f3b4d, 1)
+              graphics.strokeRect(px, py, this.tileSize, this.tileSize)
+              unusedTiles.add(`${x},${y}`)
+            }
 
             if (isSlot) {
               graphics.lineStyle(2, 0xfbbf24, 1)
@@ -298,6 +361,76 @@ function App() {
                 this.tileSize - 10,
               )
             }
+          }
+        }
+
+        if (this.backgroundTextureKeys.length > 0) {
+          const chunkSizes = [
+            [3, 3], [5, 2], [4, 2], [2, 4], [4, 3], [3, 4],
+            [3, 2], [2, 3], [2, 2], [2, 1], [1, 2], [1, 1],
+          ]
+          const uncoveredTiles = new Set(unusedTiles)
+          const shuffleArray = (items) => {
+            const arr = [...items]
+            for (let i = arr.length - 1; i > 0; i -= 1) {
+              const j = Math.floor(Math.random() * (i + 1))
+              ;[arr[i], arr[j]] = [arr[j], arr[i]]
+            }
+            return arr
+          }
+          const tileExistsInUncovered = (x, y) => uncoveredTiles.has(`${x},${y}`)
+          const canPlaceChunk = (startX, startY, width, height) => {
+            for (let iy = 0; iy < height; iy += 1) {
+              for (let ix = 0; ix < width; ix += 1) {
+                if (!tileExistsInUncovered(startX + ix, startY + iy)) return false
+              }
+            }
+            return true
+          }
+          const markChunkCovered = (startX, startY, width, height) => {
+            for (let iy = 0; iy < height; iy += 1) {
+              for (let ix = 0; ix < width; ix += 1) {
+                uncoveredTiles.delete(`${startX + ix},${startY + iy}`)
+              }
+            }
+          }
+
+          while (uncoveredTiles.size > 0) {
+            const openTiles = Array.from(uncoveredTiles)
+            const startKey = openTiles[Math.floor(Math.random() * openTiles.length)]
+            const [rawX, rawY] = startKey.split(',')
+            const startX = Number(rawX)
+            const startY = Number(rawY)
+
+            let pickedChunk = null
+            const randomizedChunks = shuffleArray(chunkSizes)
+            for (let i = 0; i < randomizedChunks.length; i += 1) {
+              const [w, h] = randomizedChunks[i]
+              if (canPlaceChunk(startX, startY, w, h)) {
+                pickedChunk = { w, h }
+                break
+              }
+            }
+
+            const widthInTiles = pickedChunk?.w ?? 1
+            const heightInTiles = pickedChunk?.h ?? 1
+            const textureIndex = Math.floor(Math.random() * this.backgroundTextureKeys.length)
+            const textureKey = this.backgroundTextureKeys[textureIndex]
+            const districtSprite = this.add.image(0, 0, textureKey)
+            const overscanScale = 1.01
+            districtSprite.setDisplaySize(
+              widthInTiles * this.tileSize * overscanScale,
+              heightInTiles * this.tileSize * overscanScale,
+            )
+            districtSprite.setPosition(
+              this.offsetX + (startX + widthInTiles / 2) * this.tileSize,
+              this.offsetY + (startY + heightInTiles / 2) * this.tileSize,
+            )
+            districtSprite.setAlpha(Phaser.Math.FloatBetween(0.82, 0.98))
+            districtSprite.setFlip(Math.random() < 0.32, Math.random() < 0.2)
+            districtSprite.setDepth(2)
+
+            markChunkCovered(startX, startY, widthInTiles, heightInTiles)
           }
         }
 
@@ -324,14 +457,26 @@ function App() {
           .setDepth(10)
           .setScrollFactor(0)
 
+        this.timerText = this.add
+          .text(CANVAS_WIDTH - 14, 12, '', {
+            fontFamily: 'Arial, sans-serif',
+            fontSize: '22px',
+            color: '#fbbf24',
+            backgroundColor: '#111827',
+            padding: { x: 8, y: 6 },
+          })
+          .setOrigin(1, 0)
+          .setDepth(10)
+          .setScrollFactor(0)
+
         this.newsText = this.add
-          .text(14, 48, 'Ready for Round 1', {
+          .text(14, 48, 'Press Start Round to begin', {
             fontFamily: 'Arial, sans-serif',
             fontSize: '14px',
             color: '#fde68a',
             backgroundColor: '#111827',
             padding: { x: 8, y: 5 },
-            wordWrap: { width: 640 },
+            wordWrap: { width: CANVAS_WIDTH - 30 },
           })
           .setDepth(10)
           .setScrollFactor(0)
@@ -343,25 +488,41 @@ function App() {
         this.moneyText.setText(`Money: $${Math.round(this.money).toLocaleString()}`)
       }
 
-      fitBlockSpriteToTile(blockSprite, gridX, gridY) {
-        const maxSpriteSize = this.tileSize - 6
-        const source = blockSprite.texture?.getSourceImage?.()
-        const sourceWidth = source?.width || blockSprite.width || 1
-        const sourceHeight = source?.height || blockSprite.height || 1
-        const scale = Math.min(maxSpriteSize / sourceWidth, maxSpriteSize / sourceHeight)
+      updateTimerHud() {
+        if (this.secondsLeft > 0) {
+          this.timerText.setText(`${this.secondsLeft}s`)
+          if (this.secondsLeft <= 5) {
+            this.timerText.setColor('#ef4444')
+          } else if (this.secondsLeft <= 10) {
+            this.timerText.setColor('#f97316')
+          } else {
+            this.timerText.setColor('#fbbf24')
+          }
+        } else {
+          this.timerText.setText('')
+        }
+      }
+
+      fitSpriteToTile(sprite, gridX, gridY, padding = 6) {
+        const maxSpriteSize = this.tileSize - padding
+        const source = sprite.texture?.getSourceImage?.()
+        const sourceWidth = source?.width || sprite.width || 1
+        const sourceHeight = source?.height || sprite.height || 1
+        const scale =
+          Math.min(maxSpriteSize / sourceWidth, maxSpriteSize / sourceHeight) * 1.3
         const centerX = this.offsetX + gridX * this.tileSize + this.tileSize / 2
         const centerY = this.offsetY + gridY * this.tileSize + this.tileSize / 2
 
-        blockSprite.setDisplaySize(sourceWidth * scale, sourceHeight * scale)
-        blockSprite.setPosition(centerX, centerY)
+        sprite.setDisplaySize(sourceWidth * scale, sourceHeight * scale)
+        sprite.setPosition(centerX, centerY)
       }
 
       placeBlockAtWorldPosition(worldX, worldY, block) {
-        if (this.roundInProgress) {
+        if (this.roundInProgress && !this.canPlaceBlocks) {
           return false
         }
         if (!this.canPlaceBlocks) {
-          this.newsText.setText('Start a round first. News appears before placement.')
+          this.newsText.setText('Start a round first.')
           return false
         }
 
@@ -379,7 +540,6 @@ function App() {
 
         const existing = this.placedBlocks.get(tileKey)
 
-        // Charge only when placing into an empty slot.
         if (!existing && this.money < BLOCK_COST) {
           this.newsText.setText('Not enough money to place a new block.')
           return false
@@ -389,12 +549,12 @@ function App() {
 
         if (existing) {
           existing.setTexture(textureKey)
-          this.fitBlockSpriteToTile(existing, gridX, gridY)
+          this.fitSpriteToTile(existing, gridX, gridY)
           existing.assetId = block.id
           this.notifySelectionIfActive(tileKey)
         } else {
           const blockSprite = this.add.image(0, 0, textureKey)
-          this.fitBlockSpriteToTile(blockSprite, gridX, gridY)
+          this.fitSpriteToTile(blockSprite, gridX, gridY)
           blockSprite.setDepth(5)
           blockSprite.setInteractive()
           blockSprite.on('pointerdown', (pointer, localX, localY, event) => {
@@ -526,19 +686,15 @@ function App() {
       }
 
       startRound() {
-        if (this.roundInProgress) {
-          return
-        }
-
-        // If a news event is active, this click resolves the round
-        // after players finish placing their blocks.
-        if (this.currentEventType && this.currentNews) {
-          this.finishRound(this.currentEventType, this.currentNews)
+        if (this.roundInProgress || this.canPlaceBlocks) {
           return
         }
 
         this.roundInProgress = true
         this.canPlaceBlocks = false
+        this.onPhaseChange('news')
+        this.onRoundResults(null)
+
         const eventType = eventTypes[Math.floor(Math.random() * eventTypes.length)]
         const news = generateNews(eventType)
         this.currentEventType = eventType
@@ -555,10 +711,11 @@ function App() {
         const startY =
           this.offsetY + startPoint.y * this.tileSize + Math.floor(this.tileSize / 2)
 
+        const evtKey = getEventTextureKey(eventType)
         this.newsMover = this.add
-          .rectangle(startX, startY, 18, 18, 0x8b5a2b, 1)
+          .image(startX, startY, evtKey)
+          .setDisplaySize(this.tileSize - 4, this.tileSize - 4)
           .setDepth(9)
-          .setStrokeStyle(1, 0xf5deb3, 0.8)
 
         const waypoints = this.pathPoints.map((point) => ({
           x: this.offsetX + point.x * this.tileSize + Math.floor(this.tileSize / 2),
@@ -568,7 +725,7 @@ function App() {
         let stepIndex = 1
         const moveNext = () => {
           if (stepIndex >= waypoints.length) {
-            this.openPlacementPhase(news)
+            this.openPlacementPhase()
             return
           }
 
@@ -579,7 +736,7 @@ function App() {
             targets: this.newsMover,
             x: nextPoint.x,
             y: nextPoint.y,
-            duration: 180,
+            duration: 140,
             ease: 'Linear',
             onComplete: moveNext,
           })
@@ -588,20 +745,60 @@ function App() {
         moveNext()
       }
 
-      openPlacementPhase(news) {
+      openPlacementPhase() {
         if (this.newsMover) {
           this.newsMover.destroy()
           this.newsMover = null
         }
-        this.roundInProgress = false
         this.canPlaceBlocks = true
-        this.newsText.setText(`News: ${news} | Place your blocks, then press Start/Resolve Round.`)
+        this.onPhaseChange('placing')
+        this.newsText.setText(`News: ${this.currentNews} — Place your blocks! Timer running.`)
+
+        this.secondsLeft = PLACEMENT_TIME
+        this.updateTimerHud()
+
+        this.placementTimer = this.time.addEvent({
+          delay: 1000,
+          repeat: PLACEMENT_TIME - 1,
+          callback: () => {
+            this.secondsLeft -= 1
+            this.updateTimerHud()
+            if (this.secondsLeft <= 0) {
+              this.endPlacementPhase()
+            }
+          },
+        })
       }
 
-      finishRound(eventType, news) {
+      endPlacementPhase() {
+        if (this.placementTimer) {
+          this.placementTimer.destroy()
+          this.placementTimer = null
+        }
+        this.secondsLeft = 0
+        this.updateTimerHud()
         this.canPlaceBlocks = false
+        this.finishRound()
+      }
+
+      finishRound() {
         this.clearSelection()
+        const eventType = this.currentEventType
+        const news = this.currentNews
+
+        const results = []
         let totalChange = 0
+
+        blockOptions.forEach((block) => {
+          const impactPercent = getImpactPercent(eventType, block.id)
+          results.push({
+            id: block.id,
+            label: block.label,
+            image: block.image,
+            percent: impactPercent,
+          })
+        })
+
         this.placedBlocks.forEach((blockRect) => {
           const impactPercent = getImpactPercent(eventType, blockRect.assetId)
           const principal = blockRect.investment ?? BLOCK_COST
@@ -614,9 +811,7 @@ function App() {
 
         const sign = totalChange >= 0 ? '+' : '-'
         this.newsText.setText(
-          `News: ${news} | Round result: ${sign}$${Math.abs(
-            totalChange,
-          ).toFixed(2)} | Money: $${Math.round(this.money).toLocaleString()}`,
+          `${news} | Result: ${sign}$${Math.abs(totalChange).toFixed(0)}`,
         )
 
         if (this.newsMover) {
@@ -627,17 +822,25 @@ function App() {
         this.currentEventType = null
         this.currentNews = null
         this.roundInProgress = false
+
+        this.onRoundResults(results)
+        this.onPhaseChange('results')
       }
     }
 
-    const gridScene = new GridScene(setSelectedPlacedBlock)
+    const gridScene = new GridScene({
+      onSelectionChange: setSelectedPlacedBlock,
+      onRoundResults: setRoundResults,
+      onPhaseChange: setRoundPhase,
+    })
     sceneRef.current = gridScene
 
     const config = {
       type: Phaser.AUTO,
       parent: gameContainerRef.current,
-      width: 680,
-      height: 520,
+      width: CANVAS_WIDTH,
+      height: CANVAS_HEIGHT,
+      audio: { noAudio: true },
       scene: [gridScene],
     }
 
@@ -646,13 +849,26 @@ function App() {
     return () => {
       sceneRef.current = null
       setSelectedPlacedBlock(null)
+      setRoundResults(null)
+      setRoundPhase('idle')
       game.destroy(true)
     }
   }, [])
 
+  const startButtonLabel =
+    roundPhase === 'results'
+      ? 'Next Round'
+      : roundPhase === 'placing'
+        ? 'Placing...'
+        : roundPhase === 'news'
+          ? 'News incoming...'
+          : 'Start Round'
+
+  const isStartDisabled = roundPhase === 'placing' || roundPhase === 'news'
+
   return (
     <main className="app">
-      <h1>Phaser Grid + Pathway</h1>
+      <h1>DiverCity</h1>
       <div className="layout">
         <div
           className="game-shell"
@@ -660,56 +876,86 @@ function App() {
           onDrop={handleDropOnGame}
         >
           <div ref={gameContainerRef} />
-          <div
-            className="trade-panel"
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <h3>Selected Block</h3>
-            {selectedPlacedBlock ? (
-              <>
-                <div className="trade-row">
-                  <span>{selectedPlacedBlock.label}</span>
-                  <span>${selectedPlacedBlock.investment.toLocaleString()}</span>
-                </div>
-                <div className="trade-actions">
-                  <button type="button" onClick={handleSellSelected}>
-                    Sell
-                  </button>
-                </div>
-              </>
-            ) : (
-              <div className="trade-empty">Click a placed block to edit it.</div>
-            )}
-          </div>
+          {selectedPlacedBlock ? (
+            <div
+              className="trade-panel"
+              onPointerDown={(e) => e.stopPropagation()}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <h3>Selected Block</h3>
+              <div className="trade-row">
+                <span>{selectedPlacedBlock.label}</span>
+                <span>${selectedPlacedBlock.investment.toLocaleString()}</span>
+              </div>
+              <div className="trade-actions">
+                <button type="button" onClick={handleSellSelected}>
+                  Sell
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         <aside className="block-panel">
-          <h2>Blocks</h2>
-          <div className="panel-subtitle">Each block costs ${BLOCK_COST.toLocaleString()}</div>
-          {blockOptions.map((block) => (
-            <div
-              key={block.id}
-              className="block-option"
-              draggable
-              onDragStart={(event) => handleDragStart(event, block.id)}
-            >
-              <img
-                className="block-color"
-                src={block.image}
-                alt=""
-                aria-hidden="true"
-                draggable={false}
-              />
-              <span className="block-label">{block.label}</span>
+          <h2>{roundResults ? 'Round Results' : 'Blocks'}</h2>
+          {!roundResults && (
+            <div className="panel-subtitle">
+              Each block costs ${BLOCK_COST.toLocaleString()}
             </div>
-          ))}
+          )}
+          <div className="block-panel-list">
+            {roundResults
+              ? roundResults.map((r) => (
+                  <div
+                    key={r.id}
+                    className={`block-option result-item ${r.percent >= 0 ? 'result-up' : 'result-down'}`}
+                  >
+                    <img
+                      className="block-color"
+                      src={r.image}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                    />
+                    <div className="result-info">
+                      <span className="block-label">{r.label}</span>
+                      <span className={`result-percent ${r.percent >= 0 ? 'pct-up' : 'pct-down'}`}>
+                        {r.percent >= 0 ? '+' : ''}{r.percent.toFixed(1)}%
+                      </span>
+                    </div>
+                  </div>
+                ))
+              : blockOptions.map((block) => (
+                  <div
+                    key={block.id}
+                    className="block-option"
+                    draggable
+                    onDragStart={(event) => handleDragStart(event, block.id)}
+                  >
+                    <img
+                      className="block-color"
+                      src={block.image}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                    />
+                    <span className="block-label">{block.label}</span>
+                  </div>
+                ))}
+          </div>
           <div className="panel-actions">
-            <button type="button" className="round-button" onClick={handleSellAll}>
-              Sell All
-            </button>
-            <button type="button" className="round-button" onClick={handleStartRound}>
-              Start / Resolve Round
+            {roundPhase !== 'results' && (
+              <button type="button" className="round-button" onClick={handleSellAll}>
+                Sell All
+              </button>
+            )}
+            <button
+              type="button"
+              className="round-button start-button"
+              onClick={handleStartRound}
+              disabled={isStartDisabled}
+            >
+              {startButtonLabel}
             </button>
           </div>
         </aside>
