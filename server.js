@@ -79,7 +79,6 @@ app.post('/api/round-summary', async (req, res) => {
           ],
           generationConfig: {
             temperature: 0.5,
-            maxOutputTokens: 90,
           },
         }),
       },
