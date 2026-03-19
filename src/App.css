@@ -74,10 +74,12 @@ h1 {
 }
 
 .block-color {
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
+  width: 34px;
+  height: 34px;
+  object-fit: contain;
+  border-radius: 6px;
   border: 1px solid #111827;
+  background: #0b1220;
   flex-shrink: 0;
 }
 

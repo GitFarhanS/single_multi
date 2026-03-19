@@ -1,17 +1,24 @@
 import { useEffect, useRef, useState } from 'react'
 import Phaser from 'phaser'
 import './App.css'
+import bankAsset from './assets/bank.png'
+import bondAsset from './assets/bond.png'
+import defenseAsset from './assets/defense.png'
+import energyAsset from './assets/energy.png'
+import goldMineAsset from './assets/gold_mine.png'
+import oilDrillAsset from './assets/oil_drill.png'
+import realEstateAsset from './assets/real_estate.png'
+import vaultAsset from './assets/vault.png'
 
 const blockOptions = [
-  { id: 'gold', label: 'Gold', color: '#f59e0b' },
-  { id: 'cash', label: 'Cash', color: '#86efac' },
-  { id: 'bonds', label: 'Bonds', color: '#f472b6' },
-  { id: 'energy', label: 'Energy', color: '#fde047' },
-  { id: 'oil', label: 'Oil', color: '#111827' },
-  { id: 'real-estate', label: 'Real Estate', color: '#1e3a8a' },
-  { id: 'tech', label: 'Tech', color: '#dc2626' },
-  { id: 'finance', label: 'Finance', color: '#ffffff' },
-  { id: 'defence', label: 'Defence', color: '#374151' },
+  { id: 'gold', label: 'Gold', image: goldMineAsset },
+  { id: 'cash', label: 'Cash', image: vaultAsset },
+  { id: 'bonds', label: 'Bonds', image: bondAsset },
+  { id: 'energy', label: 'Energy', image: energyAsset },
+  { id: 'oil', label: 'Oil', image: oilDrillAsset },
+  { id: 'real-estate', label: 'Real Estate', image: realEstateAsset },
+  { id: 'finance', label: 'Finance', image: bankAsset },
+  { id: 'defence', label: 'Defence', image: defenseAsset },
 ]
 
 const BLOCK_COST = 2000
@@ -156,12 +163,12 @@ function generateNews(eventType) {
 }
 
 const blockOptionsById = new Map(blockOptions.map((block) => [block.id, block]))
+const getBlockTextureKey = (blockId) => `block-${blockId}`
 
 function App() {
   const gameContainerRef = useRef(null)
   const sceneRef = useRef(null)
   const [selectedPlacedBlock, setSelectedPlacedBlock] = useState(null)
-  const [placedAssetIds, setPlacedAssetIds] = useState(new Set())
 
   const handleDragStart = (event, blockId) => {
     event.dataTransfer.setData('text/plain', blockId)
@@ -174,7 +181,6 @@ function App() {
     if (!droppedBlockId) return
     const droppedBlock = blockOptionsById.get(droppedBlockId)
     if (!droppedBlock) return
-    if (placedAssetIds.has(droppedBlockId)) return
 
     const canvas = gameContainerRef.current?.querySelector('canvas')
     const scene = sceneRef.current
@@ -193,18 +199,17 @@ function App() {
     sceneRef.current?.startRound()
   }
 
-  const handleBuy500 = () => {
-    sceneRef.current?.adjustSelectedBlockInvestment(500)
-  }
-
-  const handleSell500 = () => {
-    sceneRef.current?.adjustSelectedBlockInvestment(-500)
+  const handleSellSelected = () => {
+    const sold = sceneRef.current?.sellSelectedBlock(selectedPlacedBlock?.tileKey)
+    if (sold) {
+      setSelectedPlacedBlock(null)
+    }
   }
 
   const handleSellAll = () => {
-    const didSell = sceneRef.current?.sellAllSelectedBlock()
-    if (didSell) {
-      sceneRef.current?.notifyPlacedBlocksChange()
+    const sold = sceneRef.current?.sellAllSelectedBlock()
+    if (sold) {
+      setSelectedPlacedBlock(null)
     }
   }
 
@@ -212,18 +217,15 @@ function App() {
     if (!gameContainerRef.current) return
 
     class GridScene extends Phaser.Scene {
-      constructor({ onSelectionChange, onPlacedBlocksChange }) {
+      constructor(onSelectionChange) {
         super()
         this.onSelectionChange = onSelectionChange
-        this.onPlacedBlocksChange = onPlacedBlocksChange
       }
 
-      notifyPlacedBlocksChange() {
-        if (!this.onPlacedBlocksChange) return
-        const ids = Array.from(this.placedBlocks.values()).map(
-          (b) => b.assetId,
-        )
-        this.onPlacedBlocksChange(ids)
+      preload() {
+        blockOptions.forEach((block) => {
+          this.load.image(getBlockTextureKey(block.id), block.image)
+        })
       }
 
       create() {
@@ -341,6 +343,19 @@ function App() {
         this.moneyText.setText(`Money: $${Math.round(this.money).toLocaleString()}`)
       }
 
+      fitBlockSpriteToTile(blockSprite, gridX, gridY) {
+        const maxSpriteSize = this.tileSize - 6
+        const source = blockSprite.texture?.getSourceImage?.()
+        const sourceWidth = source?.width || blockSprite.width || 1
+        const sourceHeight = source?.height || blockSprite.height || 1
+        const scale = Math.min(maxSpriteSize / sourceWidth, maxSpriteSize / sourceHeight)
+        const centerX = this.offsetX + gridX * this.tileSize + this.tileSize / 2
+        const centerY = this.offsetY + gridY * this.tileSize + this.tileSize / 2
+
+        blockSprite.setDisplaySize(sourceWidth * scale, sourceHeight * scale)
+        blockSprite.setPosition(centerX, centerY)
+      }
+
       placeBlockAtWorldPosition(worldX, worldY, block) {
         if (this.roundInProgress) {
           return false
@@ -370,33 +385,29 @@ function App() {
           return false
         }
 
-        const fillColor = Number.parseInt(block.color.replace('#', ''), 16)
-        const drawX = this.offsetX + gridX * this.tileSize + 8
-        const drawY = this.offsetY + gridY * this.tileSize + 8
-        const size = this.tileSize - 16
+        const textureKey = getBlockTextureKey(block.id)
 
         if (existing) {
-          existing.setFillStyle(fillColor, 1)
+          existing.setTexture(textureKey)
+          this.fitBlockSpriteToTile(existing, gridX, gridY)
           existing.assetId = block.id
           this.notifySelectionIfActive(tileKey)
-          this.notifyPlacedBlocksChange()
         } else {
-          const blockRect = this.add.rectangle(drawX, drawY, size, size, fillColor, 1)
-          blockRect.setOrigin(0, 0)
-          blockRect.setStrokeStyle(1, 0xe5e7eb, 0.7)
-          blockRect.setDepth(5)
-          blockRect.setInteractive()
-          blockRect.on('pointerdown', () => {
+          const blockSprite = this.add.image(0, 0, textureKey)
+          this.fitBlockSpriteToTile(blockSprite, gridX, gridY)
+          blockSprite.setDepth(5)
+          blockSprite.setInteractive()
+          blockSprite.on('pointerdown', (pointer, localX, localY, event) => {
+            event.stopPropagation()
             this.selectPlacedBlock(tileKey)
           })
-          blockRect.tileKey = tileKey
-          blockRect.assetId = block.id
-          blockRect.investment = BLOCK_COST
-          this.placedBlocks.set(tileKey, blockRect)
+          blockSprite.tileKey = tileKey
+          blockSprite.assetId = block.id
+          blockSprite.investment = BLOCK_COST
+          this.placedBlocks.set(tileKey, blockSprite)
           this.money -= BLOCK_COST
           this.updateMoneyHud()
           this.selectPlacedBlock(tileKey)
-          this.notifyPlacedBlocksChange()
         }
 
         return true
@@ -411,9 +422,9 @@ function App() {
       updateBlockSelectionVisual(blockRect, isSelected) {
         if (!blockRect) return
         if (isSelected) {
-          blockRect.setStrokeStyle(2, 0x22d3ee, 1)
+          blockRect.setTint(0xb9f3ff)
         } else {
-          blockRect.setStrokeStyle(1, 0xe5e7eb, 0.7)
+          blockRect.clearTint()
         }
       }
 
@@ -458,59 +469,17 @@ function App() {
         this.emitSelectedBlock()
       }
 
-      adjustSelectedBlockInvestment(delta) {
-        if (!this.canPlaceBlocks) {
-          this.newsText.setText('You can only adjust investments during placement phase.')
-          return false
-        }
-        if (!this.selectedTileKey) {
-          return false
-        }
-
-        const selectedRect = this.placedBlocks.get(this.selectedTileKey)
-        if (!selectedRect) {
-          this.clearSelection()
-          return false
-        }
-
-        const currentInvestment = selectedRect.investment ?? BLOCK_COST
-
-        if (delta > 0) {
-          if (this.money < delta) {
-            this.newsText.setText('Not enough money for +$500 buy.')
-            return false
-          }
-          selectedRect.investment = currentInvestment + delta
-          this.money -= delta
-          this.updateMoneyHud()
-          this.emitSelectedBlock()
-          return true
-        }
-
-        if (delta < 0) {
-          if (currentInvestment + delta <= 0) {
-            return this.sellAllSelectedBlock()
-          }
-          selectedRect.investment = currentInvestment + delta
-          this.money -= delta
-          this.updateMoneyHud()
-          this.emitSelectedBlock()
-          return true
-        }
-
-        return false
-      }
-
-      sellAllSelectedBlock() {
+      sellSelectedBlock(tileKeyOverride) {
         if (!this.canPlaceBlocks) {
           this.newsText.setText('You can only sell during placement phase.')
           return false
         }
-        if (!this.selectedTileKey) {
+
+        const tileKey = tileKeyOverride || this.selectedTileKey
+        if (!tileKey) {
           return false
         }
 
-        const tileKey = this.selectedTileKey
         const selectedRect = this.placedBlocks.get(tileKey)
         if (!selectedRect) {
           this.clearSelection()
@@ -519,11 +488,40 @@ function App() {
 
         const investment = selectedRect.investment ?? BLOCK_COST
         this.money += investment
-        this.updateMoneyHud()
         selectedRect.destroy()
         this.placedBlocks.delete(tileKey)
         this.clearSelection()
-        this.notifyPlacedBlocksChange()
+        this.updateMoneyHud()
+        this.newsText.setText(`Sold block. Refund: $${investment.toLocaleString()}`)
+        return true
+      }
+
+      sellAllSelectedBlock() {
+        if (!this.canPlaceBlocks) {
+          this.newsText.setText('You can only sell during placement phase.')
+          return false
+        }
+        if (this.placedBlocks.size === 0) {
+          this.newsText.setText('No blocks to sell.')
+          return false
+        }
+
+        let totalRefund = 0
+        const tileKeys = Array.from(this.placedBlocks.keys())
+        tileKeys.forEach((tileKey) => {
+          const blockRect = this.placedBlocks.get(tileKey)
+          if (blockRect) {
+            const investment = blockRect.investment ?? BLOCK_COST
+            totalRefund += investment
+            blockRect.destroy()
+            this.placedBlocks.delete(tileKey)
+          }
+        })
+
+        this.money += totalRefund
+        this.clearSelection()
+        this.updateMoneyHud()
+        this.newsText.setText(`Sold all blocks. Refund: $${totalRefund.toLocaleString()}`)
         return true
       }
 
@@ -632,10 +630,7 @@ function App() {
       }
     }
 
-    const gridScene = new GridScene({
-      onSelectionChange: setSelectedPlacedBlock,
-      onPlacedBlocksChange: (ids) => setPlacedAssetIds(new Set(ids)),
-    })
+    const gridScene = new GridScene(setSelectedPlacedBlock)
     sceneRef.current = gridScene
 
     const config = {
@@ -665,7 +660,11 @@ function App() {
           onDrop={handleDropOnGame}
         >
           <div ref={gameContainerRef} />
-          <div className="trade-panel">
+          <div
+            className="trade-panel"
+            onPointerDown={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
             <h3>Selected Block</h3>
             {selectedPlacedBlock ? (
               <>
@@ -674,14 +673,8 @@ function App() {
                   <span>${selectedPlacedBlock.investment.toLocaleString()}</span>
                 </div>
                 <div className="trade-actions">
-                  <button type="button" onClick={handleBuy500}>
-                    Buy +$500
-                  </button>
-                  <button type="button" onClick={handleSell500}>
-                    Sell -$500
-                  </button>
-                  <button type="button" onClick={handleSellAll}>
-                    Sell All
+                  <button type="button" onClick={handleSellSelected}>
+                    Sell
                   </button>
                 </div>
               </>
@@ -694,24 +687,31 @@ function App() {
         <aside className="block-panel">
           <h2>Blocks</h2>
           <div className="panel-subtitle">Each block costs ${BLOCK_COST.toLocaleString()}</div>
-          {blockOptions.filter((block) => !placedAssetIds.has(block.id)).map((block) => (
+          {blockOptions.map((block) => (
             <div
               key={block.id}
               className="block-option"
               draggable
               onDragStart={(event) => handleDragStart(event, block.id)}
             >
-              <span
+              <img
                 className="block-color"
-                style={{ backgroundColor: block.color }}
+                src={block.image}
+                alt=""
                 aria-hidden="true"
+                draggable={false}
               />
               <span className="block-label">{block.label}</span>
             </div>
           ))}
-          <button type="button" className="round-button" onClick={handleStartRound}>
-            Start / Resolve Round
-          </button>
+          <div className="panel-actions">
+            <button type="button" className="round-button" onClick={handleSellAll}>
+              Sell All
+            </button>
+            <button type="button" className="round-button" onClick={handleStartRound}>
+              Start / Resolve Round
+            </button>
+          </div>
         </aside>
       </div>
     </main>
